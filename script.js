@@ -1,6 +1,7 @@
 
 const CURRENCY = "৳";
 const SIZE_LABEL = "700 × 300 × 3 mm";
+const MAX_STOCK = 5;
 
 const PRODUCT_IMAGES = {
   "black-topographic": {
@@ -30,11 +31,11 @@ try {
   cart = [];
 }
 
-const save = () => {
+function save() {
   try {
     localStorage.setItem("mm-cart", JSON.stringify(cart));
   } catch (e) {}
-};
+}
 
 function escapeHTML(value) {
   return String(value).replace(/[&<>"']/g, char => ({
@@ -52,7 +53,10 @@ async function loadProducts() {
 
   try {
     const response = await fetch("/api/products");
-    if (!response.ok) throw new Error("Product request failed");
+
+    if (!response.ok) {
+      throw new Error("Product request failed");
+    }
 
     const data = await response.json();
 
@@ -69,16 +73,29 @@ async function loadProducts() {
         variantId: variant.id,
         price: Number(variant.price.amount),
         currency: variant.price.currencyCode,
-        available: variant.availableForSale
+        available: variant.availableForSale,
+        stock: Math.min(
+          MAX_STOCK,
+          variant.stockLimit ?? 0
+        )
       };
     }).filter(Boolean);
 
-    if (!PRODUCTS.length) throw new Error("No products found");
+    // Correct any old saved cart quantities.
+    cart = cart
+      .filter(item => PRODUCTS.some(p => p.id === item.pid))
+      .map(item => {
+        const product = PRODUCTS.find(p => p.id === item.pid);
 
-    // Remove old cart items that no longer exist.
-    cart = cart.filter(item =>
-      PRODUCTS.some(product => product.id === item.pid)
-    );
+        return {
+          pid: item.pid,
+          qty: Math.min(
+            Math.max(0, Number(item.qty) || 0),
+            product.stock
+          )
+        };
+      })
+      .filter(item => item.qty > 0);
 
     save();
     renderProducts();
@@ -86,6 +103,7 @@ async function loadProducts() {
 
   } catch (error) {
     console.error("Could not load products:", error);
+
     container.innerHTML =
       "<p>Products are temporarily unavailable. Please try again later.</p>";
   }
@@ -97,14 +115,21 @@ function renderProducts() {
       <div class="shot">
         <img src="${p.img}" alt="${escapeHTML(p.alt)}" loading="lazy">
       </div>
+
       <h3>${escapeHTML(p.title)}</h3>
+
       <p class="desc">${escapeHTML(p.desc)}</p>
-      <p class="spec">${SIZE_LABEL}. Stitched edges, non-slip base.</p>
+
+      <p class="spec">
+        ${SIZE_LABEL}. Stitched edges, non-slip base.
+      </p>
+
       <div class="buy">
         <span class="price">${fmt(p.price)}</span>
+
         <button class="btn" data-add="${p.id}"
-          ${p.available ? "" : "disabled"}>
-          ${p.available ? "Add to cart" : "Sold out"}
+          ${!p.available || p.stock < 1 ? "disabled" : ""}>
+          ${!p.available || p.stock < 1 ? "Sold out" : "Add to cart"}
         </button>
       </div>
     </article>
@@ -112,6 +137,7 @@ function renderProducts() {
 
   document.querySelectorAll(".card.reveal").forEach((el, i) => {
     el.style.transitionDelay = (i % 2) * 0.12 + "s";
+
     if (io) io.observe(el);
   });
 }
@@ -121,14 +147,25 @@ document.addEventListener("click", e => {
 
   if (add) {
     const product = PRODUCTS.find(p => p.id === add.dataset.add);
-    if (!product || !product.available) return;
+
+    if (!product || !product.available || product.stock < 1) {
+      return;
+    }
 
     const item = cart.find(i => i.pid === product.id);
 
     if (item) {
+      if (item.qty >= product.stock) {
+        alert(`Only ${product.stock} units available!`);
+        return;
+      }
+
       item.qty++;
     } else {
-      cart.push({ pid: product.id, qty: 1 });
+      cart.push({
+        pid: product.id,
+        qty: 1
+      });
     }
 
     save();
@@ -145,9 +182,21 @@ document.addEventListener("click", e => {
 
   if (q) {
     const item = cart.find(i => i.pid === q.dataset.pid);
+
     if (!item) return;
 
-    item.qty += Number(q.dataset.q);
+    const product = PRODUCTS.find(p => p.id === item.pid);
+
+    if (!product) return;
+
+    const nextQty = item.qty + Number(q.dataset.q);
+
+    if (nextQty > product.stock) {
+      alert(`Only ${product.stock} units available!`);
+      return;
+    }
+
+    item.qty = nextQty;
 
     if (item.qty < 1) {
       cart = cart.filter(i => i !== item);
@@ -173,23 +222,31 @@ function render() {
 
   $("#cartItems").innerHTML = cart.map(item => {
     const p = PRODUCTS.find(x => x.id === item.pid);
+
     if (!p) return "";
 
     return `
       <li>
         <img src="${p.img}" alt="">
+
         <div>
           <strong>${escapeHTML(p.title)}</strong><br>
           <small>${SIZE_LABEL}</small>
+
           <div class="qty">
             <button data-q="-1" data-pid="${p.id}"
               aria-label="Decrease quantity">−</button>
+
             ${item.qty}
+
             <button data-q="1" data-pid="${p.id}"
-              aria-label="Increase quantity">+</button>
+              aria-label="Increase quantity"
+              ${item.qty >= p.stock ? "disabled" : ""}>+</button>
+
             <button class="rm" data-rm="${p.id}">Remove</button>
           </div>
         </div>
+
         <span>${fmt(item.qty * p.price)}</span>
       </li>
     `;
@@ -200,6 +257,7 @@ function render() {
 
   const total = cart.reduce((sum, item) => {
     const p = PRODUCTS.find(x => x.id === item.pid);
+
     return sum + (p ? item.qty * p.price : 0);
   }, 0);
 
@@ -249,6 +307,10 @@ $("#checkout").addEventListener("submit", async e => {
     const lines = cart.map(item => {
       const product = PRODUCTS.find(p => p.id === item.pid);
 
+      if (!product || item.qty < 1 || item.qty > product.stock) {
+        throw new Error("Your cart has an invalid quantity. Please review it.");
+      }
+
       return {
         merchandiseId: product.variantId,
         quantity: item.qty
@@ -276,11 +338,11 @@ $("#checkout").addEventListener("submit", async e => {
       error.message || "Something went wrong. Please try again.";
 
     button.disabled = false;
-    button.textContent = "Place order";
+    button.textContent = "Continue to secure checkout";
   }
 });
 
-// ----- Existing animations -----
+// Existing animations
 
 const header = $("#siteHeader");
 
