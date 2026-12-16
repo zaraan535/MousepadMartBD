@@ -1,94 +1,334 @@
-// ===== Store settings: edit these =====
-const CURRENCY = "৳";
-const PRICE = 1199;                 // price per desk mat
-const SIZE_LABEL = "700 × 300 × 3 mm";
-const WHATSAPP_NUMBER = "";         // e.g. "8801XXXXXXXXX" (country code, no +). Empty = email draft instead.
-const PRODUCTS = [
-  { id: "black", name: "Black Topographic", desc: "White contour lines on deep black.", img: "black-topographic.jpg", alt: "Black topographic desk mat" },
-  { id: "white", name: "White Topographic", desc: "Fine black contour lines on clean white.", img: "white-topographic.jpg", alt: "White topographic desk mat" }
-];
-// ======================================
-const $ = s => document.querySelector(s);
-const fmt = n => CURRENCY + n.toLocaleString("en-US");
-let cart = [];
-try { cart = JSON.parse(localStorage.getItem("mm-cart")) || []; } catch (e) {}
-const save = () => { try { localStorage.setItem("mm-cart", JSON.stringify(cart)); } catch (e) {} };
 
-$("#products").innerHTML = PRODUCTS.map(p => `
-  <article class="card reveal">
-    <div class="shot"><img src="${p.img}" alt="${p.alt}" loading="lazy"></div>
-    <h3>${p.name}</h3><p class="desc">${p.desc}</p><p class="spec">${SIZE_LABEL}. Stitched edges, non-slip base.</p>
-    <div class="buy"><span class="price">${fmt(PRICE)}</span><button class="btn" data-add="${p.id}">Add to cart</button></div>
-  </article>`).join("");
+const CURRENCY = "৳";
+const SIZE_LABEL = "700 × 300 × 3 mm";
+
+const PRODUCT_IMAGES = {
+  "black-topographic": {
+    id: "black",
+    img: "black-topographic.jpg",
+    alt: "Black topographic desk mat",
+    desc: "White contour lines on deep black."
+  },
+  "white-topographic": {
+    id: "white",
+    img: "white-topographic.jpg",
+    alt: "White topographic desk mat",
+    desc: "Fine black contour lines on clean white."
+  }
+};
+
+const $ = s => document.querySelector(s);
+const fmt = n => CURRENCY + Number(n).toLocaleString("en-US");
+
+let PRODUCTS = [];
+let cart = [];
+
+try {
+  cart = JSON.parse(localStorage.getItem("mm-cart")) || [];
+  if (!Array.isArray(cart)) cart = [];
+} catch (e) {
+  cart = [];
+}
+
+const save = () => {
+  try {
+    localStorage.setItem("mm-cart", JSON.stringify(cart));
+  } catch (e) {}
+};
+
+function escapeHTML(value) {
+  return String(value).replace(/[&<>"']/g, char => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  })[char]);
+}
+
+async function loadProducts() {
+  const container = $("#products");
+  container.innerHTML = "<p>Loading products...</p>";
+
+  try {
+    const response = await fetch("/api/products");
+    if (!response.ok) throw new Error("Product request failed");
+
+    const data = await response.json();
+
+    PRODUCTS = data.products.map(product => {
+      const visual = PRODUCT_IMAGES[product.handle];
+      const variant = product.variants?.[0];
+
+      if (!visual || !variant) return null;
+
+      return {
+        ...visual,
+        title: product.title,
+        description: product.description,
+        variantId: variant.id,
+        price: Number(variant.price.amount),
+        currency: variant.price.currencyCode,
+        available: variant.availableForSale
+      };
+    }).filter(Boolean);
+
+    if (!PRODUCTS.length) throw new Error("No products found");
+
+    // Remove old cart items that no longer exist.
+    cart = cart.filter(item =>
+      PRODUCTS.some(product => product.id === item.pid)
+    );
+
+    save();
+    renderProducts();
+    render();
+
+  } catch (error) {
+    console.error("Could not load products:", error);
+    container.innerHTML =
+      "<p>Products are temporarily unavailable. Please try again later.</p>";
+  }
+}
+
+function renderProducts() {
+  $("#products").innerHTML = PRODUCTS.map(p => `
+    <article class="card reveal">
+      <div class="shot">
+        <img src="${p.img}" alt="${escapeHTML(p.alt)}" loading="lazy">
+      </div>
+      <h3>${escapeHTML(p.title)}</h3>
+      <p class="desc">${escapeHTML(p.desc)}</p>
+      <p class="spec">${SIZE_LABEL}. Stitched edges, non-slip base.</p>
+      <div class="buy">
+        <span class="price">${fmt(p.price)}</span>
+        <button class="btn" data-add="${p.id}"
+          ${p.available ? "" : "disabled"}>
+          ${p.available ? "Add to cart" : "Sold out"}
+        </button>
+      </div>
+    </article>
+  `).join("");
+
+  document.querySelectorAll(".card.reveal").forEach((el, i) => {
+    el.style.transitionDelay = (i % 2) * 0.12 + "s";
+    if (io) io.observe(el);
+  });
+}
 
 document.addEventListener("click", e => {
   const add = e.target.closest("[data-add]");
+
   if (add) {
-    const it = cart.find(i => i.pid === add.dataset.add);
-    it ? it.qty++ : cart.push({ pid: add.dataset.add, qty: 1 });
-    save(); render(); openCart();
-    const c = $("#cartCount"); c.classList.remove("bump"); void c.offsetWidth; c.classList.add("bump");
+    const product = PRODUCTS.find(p => p.id === add.dataset.add);
+    if (!product || !product.available) return;
+
+    const item = cart.find(i => i.pid === product.id);
+
+    if (item) {
+      item.qty++;
+    } else {
+      cart.push({ pid: product.id, qty: 1 });
+    }
+
+    save();
+    render();
+    openCart();
+
+    const count = $("#cartCount");
+    count.classList.remove("bump");
+    void count.offsetWidth;
+    count.classList.add("bump");
   }
+
   const q = e.target.closest("[data-q]");
+
   if (q) {
-    const it = cart.find(i => i.pid === q.dataset.pid); it.qty += +q.dataset.q;
-    if (it.qty < 1) cart = cart.filter(i => i !== it);
-    save(); render();
+    const item = cart.find(i => i.pid === q.dataset.pid);
+    if (!item) return;
+
+    item.qty += Number(q.dataset.q);
+
+    if (item.qty < 1) {
+      cart = cart.filter(i => i !== item);
+    }
+
+    save();
+    render();
   }
+
   const rm = e.target.closest("[data-rm]");
-  if (rm) { cart = cart.filter(i => i.pid !== rm.dataset.rm); save(); render(); }
+
+  if (rm) {
+    cart = cart.filter(i => i.pid !== rm.dataset.rm);
+    save();
+    render();
+  }
 });
 
 function render() {
   const count = cart.reduce((n, i) => n + i.qty, 0);
+
   $("#cartCount").textContent = count;
-  $("#cartItems").innerHTML = cart.map(i => {
-    const p = PRODUCTS.find(x => x.id === i.pid);
-    return `<li><img src="${p.img}" alt=""><div><strong>${p.name}</strong><br><small>${SIZE_LABEL}</small>
-      <div class="qty"><button data-q="-1" data-pid="${i.pid}" aria-label="Decrease quantity">−</button>${i.qty}<button data-q="1" data-pid="${i.pid}" aria-label="Increase quantity">+</button>
-      <button class="rm" data-rm="${i.pid}">Remove</button></div></div><span>${fmt(i.qty * PRICE)}</span></li>`;
+
+  $("#cartItems").innerHTML = cart.map(item => {
+    const p = PRODUCTS.find(x => x.id === item.pid);
+    if (!p) return "";
+
+    return `
+      <li>
+        <img src="${p.img}" alt="">
+        <div>
+          <strong>${escapeHTML(p.title)}</strong><br>
+          <small>${SIZE_LABEL}</small>
+          <div class="qty">
+            <button data-q="-1" data-pid="${p.id}"
+              aria-label="Decrease quantity">−</button>
+            ${item.qty}
+            <button data-q="1" data-pid="${p.id}"
+              aria-label="Increase quantity">+</button>
+            <button class="rm" data-rm="${p.id}">Remove</button>
+          </div>
+        </div>
+        <span>${fmt(item.qty * p.price)}</span>
+      </li>
+    `;
   }).join("");
+
   $("#emptyMsg").hidden = count > 0;
   $("#cartFoot").hidden = count === 0;
-  $("#cartTotal").textContent = fmt(count * PRICE);
+
+  const total = cart.reduce((sum, item) => {
+    const p = PRODUCTS.find(x => x.id === item.pid);
+    return sum + (p ? item.qty * p.price : 0);
+  }, 0);
+
+  $("#cartTotal").textContent = fmt(total);
 }
 
-const drawer = $("#drawer"), scrim = $("#scrim");
-function openCart() { drawer.classList.add("open"); drawer.setAttribute("aria-hidden", "false"); scrim.hidden = false; $("#closeCart").focus(); }
-function closeCart() { drawer.classList.remove("open"); drawer.setAttribute("aria-hidden", "true"); scrim.hidden = true; $("#openCart").focus(); }
-$("#openCart").onclick = openCart; $("#closeCart").onclick = closeCart; scrim.onclick = closeCart;
-document.addEventListener("keydown", e => { if (e.key === "Escape" && drawer.classList.contains("open")) closeCart(); });
+const drawer = $("#drawer");
+const scrim = $("#scrim");
 
-$("#checkout").addEventListener("submit", e => {
-  e.preventDefault();
-  const f = new FormData(e.target);
-  const lines = cart.map(i => `${i.qty} x ${PRODUCTS.find(p => p.id === i.pid).name}, ${SIZE_LABEL}`);
-  const text = `New MousepadMart order\n${lines.join("\n")}\nTotal: ${$("#cartTotal").textContent}\nName: ${f.get("name")}\nPhone: ${f.get("phone")}\nAddress: ${f.get("address")}`;
-  if (WHATSAPP_NUMBER) window.open(`https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(text)}`, "_blank");
-  else window.location.href = `mailto:hello@mousepadmart.com?subject=${encodeURIComponent("New order")}&body=${encodeURIComponent(text)}`;
-  $("#orderMsg").textContent = "Order sent to your messaging app. Send the message to confirm it.";
-  cart = []; save(); render();
+function openCart() {
+  drawer.classList.add("open");
+  drawer.setAttribute("aria-hidden", "false");
+  scrim.hidden = false;
+  $("#closeCart").focus();
+}
+
+function closeCart() {
+  drawer.classList.remove("open");
+  drawer.setAttribute("aria-hidden", "true");
+  scrim.hidden = true;
+  $("#openCart").focus();
+}
+
+$("#openCart").onclick = openCart;
+$("#closeCart").onclick = closeCart;
+scrim.onclick = closeCart;
+
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && drawer.classList.contains("open")) {
+    closeCart();
+  }
 });
 
-// ----- animation -----
+$("#checkout").addEventListener("submit", async e => {
+  e.preventDefault();
+
+  if (!cart.length) return;
+
+  const button = e.target.querySelector('[type="submit"]');
+  const message = $("#orderMsg");
+
+  button.disabled = true;
+  button.textContent = "Connecting to checkout...";
+  message.textContent = "";
+
+  try {
+    const lines = cart.map(item => {
+      const product = PRODUCTS.find(p => p.id === item.pid);
+
+      return {
+        merchandiseId: product.variantId,
+        quantity: item.qty
+      };
+    });
+
+    const response = await fetch("/api/checkout", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ lines })
+    });
+
+    const result = await response.json();
+
+    if (!response.ok || !result.checkoutUrl) {
+      throw new Error(result.error || "Checkout unavailable");
+    }
+
+    window.location.href = result.checkoutUrl;
+
+  } catch (error) {
+    message.textContent =
+      error.message || "Something went wrong. Please try again.";
+
+    button.disabled = false;
+    button.textContent = "Place order";
+  }
+});
+
+// ----- Existing animations -----
+
 const header = $("#siteHeader");
-const onScroll = () => header.classList.toggle("solid", scrollY > window.innerHeight * 0.8);
-addEventListener("scroll", onScroll, { passive: true }); onScroll();
 
-const io = new IntersectionObserver(es => es.forEach(en => { if (en.isIntersecting) { en.target.classList.add("in"); io.unobserve(en.target); } }), { threshold: .15 });
-document.querySelectorAll(".reveal").forEach((el, i) => { el.style.transitionDelay = (el.classList.contains("card") ? (i % 2) * 0.12 : 0) + "s"; io.observe(el); });
+const onScroll = () =>
+  header.classList.toggle("solid", scrollY > window.innerHeight * 0.8);
 
-// word-by-word text reveal that follows scroll
+addEventListener("scroll", onScroll, { passive: true });
+onScroll();
+
+let io = null;
+
+if ("IntersectionObserver" in window) {
+  io = new IntersectionObserver(es => {
+    es.forEach(en => {
+      if (en.isIntersecting) {
+        en.target.classList.add("in");
+        io.unobserve(en.target);
+      }
+    });
+  }, { threshold: .15 });
+
+  document.querySelectorAll(".reveal").forEach(el => io.observe(el));
+}
+
 const scrub = $("#scrub");
-scrub.innerHTML = scrub.textContent.trim().split(/\s+/).map(w => `<span class="w">${w}</span>`).join(" ");
+
+scrub.innerHTML = scrub.textContent.trim().split(/\s+/)
+  .map(w => `<span class="w">${w}</span>`)
+  .join(" ");
+
 const words = [...scrub.querySelectorAll(".w")];
+
 function scrubUpdate() {
-  const r = scrub.getBoundingClientRect(), vh = innerHeight;
-  const p = Math.min(1, Math.max(0, (vh * 0.85 - r.top) / (r.height + vh * 0.35)));
+  const r = scrub.getBoundingClientRect();
+  const vh = innerHeight;
+
+  const p = Math.min(1, Math.max(0,
+    (vh * 0.85 - r.top) / (r.height + vh * 0.35)
+  ));
+
   const n = Math.round(p * words.length);
+
   words.forEach((w, i) => w.classList.toggle("on", i < n));
 }
-addEventListener("scroll", scrubUpdate, { passive: true }); scrubUpdate();
+
+addEventListener("scroll", scrubUpdate, { passive: true });
+scrubUpdate();
 
 $("#yr").textContent = new Date().getFullYear();
-render();
+
+loadProducts();
